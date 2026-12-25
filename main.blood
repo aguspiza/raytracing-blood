@@ -201,19 +201,21 @@ pub fn new_scratch(n: u64) -> Scratch {
     Scratch { qb: [0.0f32 for _ in 0..n], disc: [0.0f32 for _ in 0..n] }
 }
 
-// The first pass: qb and disc for every sphere. It has no branches of its own,
-// so that LLVM has a chance to vectorize it.
-priv fn quadratics(r: Ray, qa: f32, sc: Scene, mut tmp: Scratch) {
+// The first pass: qb and disc for every sphere, without branches of its own.
+// The assert lets LLVM drop the bounds checks inside the loop and vectorize it.
+priv fn quadratics(r: Ray, qa: f32, ox: [f32], oy: [f32], oz: [f32], rr: [f32], mut qbs: [f32], mut discs: [f32]) {
     let a = r.a
     let b = r.b
-    for i in 0..sc.ox.len() {
-        let cx = a.x - sc.ox[i]
-        let cy = a.y - sc.oy[i]
-        let cz = a.z - sc.oz[i]
+    let n = ox.len()
+    assert oy.len() == n && oz.len() == n && rr.len() == n && qbs.len() == n && discs.len() == n
+    for i in 0..n {
+        let cx = a.x - ox[i]
+        let cy = a.y - oy[i]
+        let cz = a.z - oz[i]
         let qb = cx * b.x + cy * b.y + cz * b.z
-        let qc = cx * cx + cy * cy + cz * cz - sc.rr[i]
-        tmp.qb[i] = qb
-        tmp.disc[i] = qb * qb - qa * qc
+        let qc = cx * cx + cy * cy + cz * cz - rr[i]
+        qbs[i] = qb
+        discs[i] = qb * qb - qa * qc
     }
 }
 
@@ -221,7 +223,7 @@ priv fn quadratics(r: Ray, qa: f32, sc: Scene, mut tmp: Scratch) {
 // two passes; the second only takes the sqrt of the few with disc > 0.
 pub fn hit(sc: Scene, r: Ray, mut tmp: Scratch) -> Option<Hit> {
     let qa = r.b.dot(r.b)
-    quadratics(r, qa, sc, mut tmp)
+    quadratics(r, qa, sc.ox, sc.oy, sc.oz, sc.rr, mut tmp.qb, mut tmp.disc)
     let best: Option<Hit> = .None
     let closest = FAR
     for i in 0..sc.ox.len() {
