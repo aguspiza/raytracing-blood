@@ -1,0 +1,6 @@
+Package {
+    name: "ray"
+    entry: "ray.main"
+    toolchain: "0.0.23"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+}

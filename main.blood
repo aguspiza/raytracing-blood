@@ -1,0 +1,408 @@
+/// Ray tracing in a weekend, ported from raytracing-nim (branch optimized) to Blood.
+/// Renders the random sphere scene to ray.tga (and ray.ppm with "ppm").
+///
+///   blood build ray.main -o ray.exe
+///   ./ray.exe [samples] [ppm]      (BLOOD_THREADS=n caps the worker threads)
+///
+/// The math, the random numbers and the scene are those of raytracing-nim,
+/// operation by operation and all in f32, so both write the same image. The hit
+/// test reads the spheres as four flat f32 arrays in a branch-free pass, and
+/// par_for_chunks_mut hands out one image row at a time to the threads.
+namespace ray;
+
+pub const W: u64 = 1200
+pub const H: u64 = 600
+priv const FAR: f32 = 1000000000.0
+priv const T_MIN: f32 = 0.01
+
+@derive(Copy) pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+@derive(Copy) pub struct Ray { pub a: V3, pub b: V3 }
+@derive(Copy) pub enum Mat {
+    Lambertian { albedo: V3 },
+    Metalic { albedo: V3, fuzz: f32 },
+    Dielectric { refraction: f32 },
+}
+@derive(Copy) pub struct Cam {
+    pub origin: V3, pub corner: V3, pub hor: V3, pub vert: V3, pub u: V3, pub v: V3, pub lens: f32,
+}
+@derive(Copy) pub struct Hit { pub i: u64, pub t: f32 }
+
+// The hit test reads ox, oy, oz and rr (r * r); rad and mats only for the sphere hit.
+pub struct Scene {
+    pub ox: Vec<f32>, pub oy: Vec<f32>, pub oz: Vec<f32>, pub rr: Vec<f32>,
+    pub rad: Vec<f32>, pub mats: Vec<Mat>,
+}
+
+// What the hit test's first pass leaves for the second, one per sphere.
+pub struct Scratch { pub qb: Vec<f32>, pub disc: Vec<f32> }
+
+// Vec
+// ---
+
+@inline pub fn vec(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { vec(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { vec(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline pub fn V3.mul(a: V3, b: V3) -> V3 { vec(a.x * b.x, a.y * b.y, a.z * b.z) }
+@inline pub fn V3.scale(v: V3, k: f32) -> V3 { vec(v.x * k, v.y * k, v.z * k) }
+@inline pub fn V3.divk(v: V3, k: f32) -> V3 { vec(v.x / k, v.y / k, v.z / k) }
+@inline pub fn V3.neg(v: V3) -> V3 { vec(0.0 - v.x, 0.0 - v.y, 0.0 - v.z) }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+@inline pub fn V3.length(v: V3) -> f32 { v.dot(v).sqrt() }
+// not a plain normalize: the + 0.0001 is the Nim original's
+@inline pub fn V3.unit_of(v: V3) -> V3 { v.scale(1.0 / (v.length() + 0.0001)) }
+@inline pub fn V3.reflect(v: V3, n: V3) -> V3 { v.sub(n.scale(v.dot(n) * 2.0)) }
+
+// Random
+// ------
+// As in the Bend port: a xorshift32 state, and each pixel seeds its own
+// from its index. A state is fresh until read: rnd reads it, next steps past it.
+
+@overflow(wrap) pub fn rng_hash(x: u32) -> u32 {
+    let a: u32 = (x ^ (x >> 16)) * 2146121005
+    let b: u32 = (a ^ (a >> 15)) * 2221713035
+    b ^ (b >> 16)
+}
+
+@inline pub fn next(s: u32) -> u32 {
+    let a: u32 = s ^ (s << 13)
+    let b: u32 = a ^ (a >> 17)
+    b ^ (b << 5)
+}
+
+@inline pub fn next2(s: u32) -> u32 { next(next(s)) }
+@inline pub fn next3(s: u32) -> u32 { next(next(next(s))) }
+
+// rand(1f): the float in [0, 1) of a state
+@inline pub fn rnd(s: u32) -> f32 { (s >> 8).to_f32() / 16777216.0 }
+priv fn at(h: u32, j: u32) -> f32 { rnd(rng_hash(h + j)) }
+
+// the point in [-1, 1]^3 drawn from s, next(s) and next2(s)
+@inline pub fn vec3_of(s: u32) -> V3 {
+    let s1 = next(s)
+    vec(2.0 * rnd(s) - 1.0, 2.0 * rnd(s1) - 1.0, 2.0 * rnd(next(s1)) - 1.0)
+}
+
+@inline pub fn vec2_of(s: u32) -> V3 { vec(2.0 * rnd(s) - 1.0, 2.0 * rnd(next(s)) - 1.0, 0.0) }
+
+// randInSphere and randInDisk: the state whose point is accepted. As in the
+// old v3.nim, a point is accepted when it lies outside the unit ball, and
+// the search gives up after 64 redraws.
+pub fn in_sphere(seed: u32) -> u32 {
+    let s = seed
+    for _ in 0..64u64 {
+        let p = vec3_of(s)
+        if p.dot(p) >= 1.0 { return s }
+        s = next3(s)
+    }
+    s
+}
+
+pub fn in_disk(seed: u32) -> u32 {
+    let s = seed
+    for _ in 0..64u64 {
+        let p = vec2_of(s)
+        if p.dot(p) >= 1.0 { return s }
+        s = next2(s)
+    }
+    s
+}
+
+// Camera
+// ------
+
+pub fn new_cam(from: V3, to: V3) -> Cam {
+    let vup = vec(0.0, 1.0, 0.0)
+    let dist = from.sub(to)
+    let w = dist.unit_of()
+    let u = vup.cross(w).unit_of()
+    let v = w.cross(u)
+    let fd = dist.length()
+    let pi: f32 = 3.14159265
+    let angle: f32 = 20.0 * pi / 180.0 / 2.0
+    let hh: f32 = angle.tan()
+    let hw: f32 = 2.0 * hh
+    // v points up; rows go top to bottom, so the corner is the top left
+    // and the vertical span points down
+    let corner = from.sub(u.scale(hw * fd)).add(v.scale(hh * fd)).sub(w.scale(fd))
+    let lens: f32 = 0.005
+    Cam {
+        origin: from, corner: corner, hor: u.scale(hw * fd * 2.0), vert: v.scale(0.0 - hh * fd * 2.0),
+        u: u, v: v, lens: lens / 2.0,
+    }
+}
+
+// d: the randInDisk() point for the lens
+@inline pub fn cam_ray(c: Cam, pu: f32, pv: f32, d: V3) -> Ray {
+    let offset = c.u.scale(d.x * c.lens).add(c.v.scale(d.y * c.lens))
+    let uh = c.hor.scale(pu)
+    let vv = c.vert.scale(pv).sub(c.origin).sub(offset)
+    Ray { a: c.origin.sub(offset), b: c.corner.add(uh.add(vv)) }
+}
+
+// Scene
+// -----
+
+priv fn add_sphere(mut sc: Scene, o: V3, r: f32, m: Mat) {
+    sc.ox.push(o.x)
+    sc.oy.push(o.y)
+    sc.oz.push(o.z)
+    sc.rr.push(r * r)
+    sc.rad.push(r)
+    sc.mats.push(m)
+}
+
+// a cell's material from its random numbers h + 3, h + 4, ..
+priv fn pick_mat(mp: f32, h: u32) -> Mat {
+    if mp < 0.8 {
+        Mat.Lambertian { albedo: vec(at(h, 3) * at(h, 4), at(h, 5) * at(h, 6), at(h, 7) * at(h, 8)) }
+    } else if mp < 0.95 {
+        Mat.Metalic {
+            albedo: vec(0.5 * (at(h, 3) + 1.0), 0.5 * (at(h, 4) + 1.0), 0.5 * (at(h, 5) + 1.0)),
+            fuzz: 0.01,
+        }
+    } else {
+        Mat.Dielectric { refraction: 1.5 }
+    }
+}
+
+// The Bend scene is a list built by prepending: the ground, the kept cells
+// from the last to the first, then the three big spheres. Same order here,
+// so a tie between two spheres goes the same way.
+pub fn build_scene() -> Scene {
+    let sc = Scene { ox: [], oy: [], oz: [], rr: [], rad: [], mats: [] }
+    add_sphere(mut sc, vec(0.0, -1000.0, 0.0), 1000.0, Mat.Lambertian { albedo: vec(0.5, 0.5, 0.5) })
+    let tilt: f32 = 0.2
+    for j in 0..484u32 {
+        // the 22 x 22 grid, cell k at (k / 22 - 11, k % 22 - 11)
+        let k: u32 = 483 - j
+        let h: u32 = k * 16 + 1000
+        let mp = at(h, 0)
+        let cx: f32 = (k / 22).to_f32() - 11.0 + 0.9 + at(h, 1)
+        let cz: f32 = (k % 22).to_f32() - 11.0 + 0.9 + at(h, 2)
+        let c = vec(cx, 0.2, cz)
+        if c.sub(vec(4.0, 0.2, 0.0)).length() > 0.9 {
+            let cy: f32 = 0.2 - tilt / 45.0 * c.length()
+            add_sphere(mut sc, vec(cx, cy, cz), 0.2, pick_mat(mp, h))
+        }
+    }
+    add_sphere(mut sc, vec(0.0, 1.0, 0.0), 1.0, Mat.Dielectric { refraction: 1.5 })
+    add_sphere(mut sc, vec(-4.0, 1.0, 0.0), 1.0, Mat.Lambertian { albedo: vec(0.4, 0.2, 0.1) })
+    add_sphere(mut sc, vec(4.0, 1.0, 0.0), 1.0, Mat.Metalic { albedo: vec(0.7, 0.6, 0.5), fuzz: 0.01 })
+    sc
+}
+
+// Hits
+// ----
+
+pub fn new_scratch(n: u64) -> Scratch {
+    Scratch { qb: [0.0f32 for _ in 0..n], disc: [0.0f32 for _ in 0..n] }
+}
+
+// The first pass: qb and disc for every sphere. It has no branches of its own,
+// so that LLVM has a chance to vectorize it.
+priv fn quadratics(r: Ray, qa: f32, sc: Scene, mut tmp: Scratch) {
+    let a = r.a
+    let b = r.b
+    for i in 0..sc.ox.len() {
+        let cx = a.x - sc.ox[i]
+        let cy = a.y - sc.oy[i]
+        let cz = a.z - sc.oz[i]
+        let qb = cx * b.x + cy * b.y + cz * b.z
+        let qc = cx * cx + cy * cy + cz * cz - sc.rr[i]
+        tmp.qb[i] = qb
+        tmp.disc[i] = qb * qb - qa * qc
+    }
+}
+
+// The nearest sphere in (0.01, FAR). Same arithmetic as Sphere.hit in Bend, in
+// two passes; the second only takes the sqrt of the few with disc > 0.
+pub fn hit(sc: Scene, r: Ray, mut tmp: Scratch) -> Option<Hit> {
+    let qa = r.b.dot(r.b)
+    quadratics(r, qa, sc, mut tmp)
+    let best: Option<Hit> = .None
+    let closest = FAR
+    for i in 0..sc.ox.len() {
+        let disc = tmp.disc[i]
+        if disc > 0.0 {
+            let qb = tmp.qb[i]
+            let sq = disc.sqrt()
+            let tm: f32 = (0.0 - qb - sq) / qa
+            if tm > T_MIN && tm < closest {
+                closest = tm
+                best = .Some(Hit { i: i, t: tm })
+            } else {
+                let tp: f32 = (0.0 - qb + sq) / qa
+                if tp > T_MIN && tp < closest {
+                    closest = tp
+                    best = .Some(Hit { i: i, t: tp })
+                }
+            }
+        }
+    }
+    best
+}
+
+// Color
+// -----
+
+pub fn sky(d: V3) -> V3 {
+    let t: f32 = 0.5 * (d.unit_of().y + 1.0)
+    vec(1.0, 1.0, 1.0).scale(1.0 - t).add(vec(0.5, 0.7, 1.0).scale(t))
+}
+
+pub fn schlick(cosine: f32, ri: f32) -> f32 {
+    let r0: f32 = (1.0 - ri) / (1.0 + ri)
+    let r = r0 * r0
+    let base: f32 = 1.0 - cosine
+    r + (1.0 - r) * base.pow(5.0)
+}
+
+// Up to 49 bounces, then a last hit test, whose hit is black.
+// Returns the color and the generator state after it.
+pub fn color(sc: Scene, r0: Ray, s0: u32, mut tmp: Scratch) -> (V3, u32) {
+    let zero = vec(0.0, 0.0, 0.0)
+    let ray = r0
+    let acc = vec(1.0, 1.0, 1.0)
+    let s = s0
+    for _ in 0..49u64 {
+        let .Some(h) = hit(sc, ray, mut tmp) else { return (acc.mul(sky(ray.b)), s) }
+        let b = ray.b
+        let p = ray.a.add(b.scale(h.t))
+        let nrm = p.sub(vec(sc.ox[h.i], sc.oy[h.i], sc.oz[h.i])).divk(sc.rad[h.i])
+        match sc.mats[h.i] {
+            .Lambertian { albedo } => {
+                let c = in_sphere(s)
+                let target = p.add(nrm).add(vec3_of(c))
+                ray = Ray { a: p, b: target.sub(p) }
+                acc = acc.mul(albedo)
+                s = next3(c)
+            }
+            .Metalic { albedo, fuzz } => {
+                let c = in_sphere(s)
+                let d = b.unit_of().reflect(nrm).add(vec3_of(c).scale(fuzz))
+                s = next3(c)
+                if d.dot(nrm) <= 0.0 { return (zero, s) }
+                ray = Ray { a: p, b: d }
+                acc = acc.mul(albedo)
+            }
+            .Dielectric { refraction } => {
+                let bn = b.dot(nrm)
+                let inside = bn > 0.0
+                let out = if inside { nrm.neg() } else { nrm }
+                let ni: f32 = if inside { refraction } else { 1.0 / refraction }
+                let cos0: f32 = 0.0 - bn / b.length()
+                let cosine: f32 = if inside { 0.0 - cos0 * refraction } else { cos0 }
+                let nv = b.unit_of()
+                let dt = nv.dot(out)
+                let disc: f32 = 1.0 - ni * ni * (1.0 - dt * dt)
+                let through = disc > 0.0 && rnd(s) > schlick(cosine, refraction)
+                let d = if through {
+                    nv.sub(out.scale(dt)).scale(ni).sub(out.scale(disc.sqrt()))
+                } else {
+                    b.reflect(nrm)
+                }
+                ray = Ray { a: p, b: d }
+                s = next(s)
+            }
+        }
+    }
+    if hit(sc, ray, mut tmp) is .None { (acc.mul(sky(ray.b)), s) } else { (zero, s) }
+}
+
+pub fn to_byte(x: f32) -> u8 { ((255.99 * x.sqrt()).to_u32() & 255).to_u8() }
+
+// Render
+// ------
+
+// One image line into px, as r, g, b bytes.
+pub fn render_row(sc: Scene, cam: Cam, y: u64, ns: u64, mut px: [u8]) {
+    let tmp = new_scratch(sc.ox.len())
+    for x in 0..W {
+        let s = rng_hash((y * W + x + 1).to_u32())
+        let sum = vec(0.0, 0.0, 0.0)
+        for _ in 0..ns {
+            let d = in_disk(next2(s))
+            let pu: f32 = (x.to_f32() + rnd(s)) / W.to_f32()
+            let pv: f32 = (y.to_f32() + rnd(next(s))) / H.to_f32()
+            let (col, s2) = color(sc, cam_ray(cam, pu, pv, vec2_of(d)), next2(d), mut tmp)
+            sum = sum.add(col)
+            s = s2
+        }
+        let m = sum.divk(ns.to_f32())
+        px[x * 3] = to_byte(m.x)
+        px[x * 3 + 1] = to_byte(m.y)
+        px[x * 3 + 2] = to_byte(m.z)
+    }
+}
+
+pub fn render(ns: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let sc = build_scene()
+    let cam = new_cam(vec(-1.0, 1.0, 18.0), vec(0.0, 1.0, -1.0))
+    let img: Vec<u8> = [0u8 for _ in 0..W * H * 3]
+    std.tasks.par_for_chunks_mut(mut img.view_of_mut(), W * 3, |y: u64, mut row: [u8]| -> () {
+        render_row(sc, cam, y, ns, mut row)
+    })
+    img
+}
+
+// Image files
+// -----------
+
+// targa stores rows bottom up, as b, g, r
+pub fn tga(width: u64, height: u64, img: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(18 + width * height * 3)
+    let head: [u8; 18] = [
+        0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        (width & 255).to_u8(), (width >> 8).to_u8(), (height & 255).to_u8(), (height >> 8).to_u8(), 24, 0,
+    ]
+    for b in head { out.push(b) }
+    for j in 0..height {
+        let y = height - 1 - j
+        for x in 0..width {
+            let i = (y * width + x) * 3
+            out.push(img[i + 2])
+            out.push(img[i + 1])
+            out.push(img[i])
+        }
+    }
+    out
+}
+
+pub fn ppm(width: u64, height: u64, img: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(16 + width * height * 12)
+    out.push_str("P3\n$width $height\n255\n")
+    for i in 0..width * height {
+        out.push_str("${img[i * 3]} ${img[i * 3 + 1]} ${img[i * 3 + 2]}\n")
+    }
+    out.into_vec()
+}
+
+// Main
+// ----
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.tasks.PoolTasks } {
+        let ns: u64 = 64
+        let want_ppm = false
+        for arg in std.os.args() {
+            if arg == "ppm" {
+                want_ppm = true
+            } else {
+                ns = std.num.max(arg.parse_u64() ?? ns, 1)
+            }
+        }
+        std.sys.Stdio.println("rendering ${W}x${H} at $ns samples per pixel")
+        let t0 = std.perf.now_ns()
+        let img = render(ns)
+        std.sys.Stdio.println("rendered in ${(std.perf.now_ns() - t0) / 1000000} ms")
+        std.sys.Fs.write("ray.tga", tga(W, H, img))?
+        std.sys.Stdio.println("wrote ray.tga")
+        if want_ppm {
+            std.sys.Fs.write("ray.ppm", ppm(W, H, img))?
+            std.sys.Stdio.println("wrote ray.ppm")
+        }
+    }
+}

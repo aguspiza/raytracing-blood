@@ -1,0 +1,46 @@
+namespace ray;
+
+// Helpers
+// -------
+
+test "cross is right-handed" {
+    let c = vec(1.0, 0.0, 0.0).cross(vec(0.0, 1.0, 0.0))
+    assert c.x == 0.0 && c.y == 0.0 && c.z == 1.0
+}
+
+test "next is xorshift32" {
+    assert next(1) == 270369
+    assert next2(1) == 67634689
+}
+
+test "in_sphere accepts a point outside the unit ball" {
+    let p = vec3_of(in_sphere(rng_hash(7)))
+    assert p.dot(p) >= 1.0
+}
+
+test "to_byte is gamma 2" {
+    assert to_byte(0.0) == 0
+    assert to_byte(0.25) == 127
+    assert to_byte(1.0) == 255
+}
+
+// Interface
+// ---------
+
+test "hit takes the nearest sphere, and a miss is None" {
+    let sc = build_scene()
+    let tmp = new_scratch(sc.ox.len())
+    let down = Ray { a: vec(0.0, 100.0, 0.0), b: vec(0.0, -1.0, 0.0) }
+    let up = Ray { a: vec(0.0, 100.0, 0.0), b: vec(0.0, 1.0, 0.0) }
+    let first = match hit(sc, down, mut tmp) { .Some(h) => h.i, .None => 0 }
+    assert first == sc.ox.len() - 3
+    assert hit(sc, up, mut tmp) is .None
+}
+
+test "tga is bottom up and b, g, r" {
+    let img: [u8; 6] = [1, 2, 3, 4, 5, 6]
+    let out = tga(1, 2, img)
+    assert out.len() == 24
+    assert out[2] == 2 && out[12] == 1 && out[14] == 2 && out[16] == 24
+    assert out[18] == 6 && out[19] == 5 && out[20] == 4 && out[21] == 3
+}
