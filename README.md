@@ -9,7 +9,7 @@ and Rust ports, byte for byte (checked at 1 and 4 samples per pixel).
 ```
 blood build ray.main -o ray.exe
 ./ray.exe [samples] [ppm]      # default 64 -> ray.tga; ppm also writes ray.ppm
-./test.sh                      # unit tests and the sha256 of ray.tga
+./test.sh                      # lint, unit tests and the sha256 of ray.tga
 ./bench.sh ../raytracing-nim ../raytracing-goose ../raytracing-rust   # Nim on branch optimized
 ```
 
