@@ -22,7 +22,7 @@ priv const T_MIN: f32 = 0.01
     Metalic { albedo: V3, fuzz: f32 },
     Dielectric { refraction: f32 },
 }
-@derive(Copy) pub struct Cam {
+pub struct Cam {
     pub origin: V3, pub corner: V3, pub hor: V3, pub vert: V3, pub u: V3, pub v: V3, pub lens: f32,
 }
 @derive(Copy) pub struct Hit { pub i: u64, pub t: f32 }
