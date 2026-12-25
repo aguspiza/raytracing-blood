@@ -202,8 +202,8 @@ pub fn new_scratch(n: u64) -> Scratch {
 }
 
 // The first pass: qb and disc for every sphere, without branches of its own.
-// Checking the lengths once up front, instead of on every access, makes the
-// whole render about 4 times faster (see README.md).
+// Checking the lengths once up front, instead of on every access, lets LLVM
+// vectorize the loop: the whole render is 3.7 times faster (see README.md).
 priv fn quadratics(r: Ray, qa: f32, ox: [f32], oy: [f32], oz: [f32], rr: [f32], mut qbs: [f32], mut discs: [f32]) {
     let a = r.a
     let b = r.b

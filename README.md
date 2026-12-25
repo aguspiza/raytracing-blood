@@ -40,21 +40,30 @@ Every compiler targets the runner's CPU. Nim is the `optimized` branch;
 
 | CPU | Run | Nim | Goose | Rust | Blood |
 | --- | --- | --- | --- | --- | --- |
-| AMD family 25 model 17 | 4 spp, 1 thread | 2482 ms | 1719 ms | 1805 ms | 1848 ms |
-| | 16 spp, 4 threads | 4198 ms | 3031 ms | 3050 ms | 3079 ms |
 | AMD family 25 model 1 | 4 spp, 1 thread | 2393 ms | 2148 ms | 2313 ms | 2358 ms |
 | | 16 spp, 4 threads | 4045 ms | 3722 ms | 4020 ms | 4169 ms |
+| AMD family 26 model 2 | 4 spp, 1 thread | 1673 ms | 1572 ms | 1276 ms | 1347 ms |
+| | 16 spp, 4 threads | 2774 ms | 2426 ms | 1985 ms | 2115 ms |
 
-Blood takes 1 to 2% longer than Rust on the first CPU and 2 to 4% longer on the
-second, and 2 to 12% longer than Goose. Against Nim it depends on the CPU: from 27%
-less time to 3% more. Versions: Blood 0.0.23, Goose 2026.6, Rust 1.100.1, and Nim
-2.4.2 on the first CPU and 2.2.16 on the second.
+Versions: Blood 0.0.23, Nim 2.2.16, Goose 2026.6, Rust 1.100.1. Blood takes 2 to 6%
+longer than Rust on both CPUs. Against the two that go through gcc it depends on the
+CPU: from 14% less time than Goose to 12% more, and from 24% less than Nim to 3% more.
 
-Nim 2.2.10 is not usable here: about one run in ten crashed, because its allocator
-writes to the heap of a worker thread that has already exited. Nim 2.2.12 fixed it.
+Do not use Nim 2.2.10 for the `optimized` branch: 29 of 273 runs crashed on a Ryzen 7
+5700U, because its allocator writes to the heap of a worker thread that has already
+exited. The fix is in Nim 2.2.12 and later; 2.2.16 ran 187 times without a crash.
 
-The first version of this port took 2.7 to 3.1 times as long as Nim. It indexed the
-`Vec`s of the scene directly in the hit test's first pass. Passing them as slices,
-with one `assert` that all lengths are equal before the loop, is the only difference.
-The likely reason is that LLVM can then drop the bounds checks and vectorize the
-loop; the machine code was not inspected.
+### One assert, 3.7 times faster
+
+The first version of this port took 2.7 to 3.1 times as long as Nim (2.2.10). Its hit
+test indexed the `Vec`s of the scene directly in the first pass. The only change since
+is to pass them as slices, with one `assert` before the loop that all lengths are
+equal. Both versions disassembled, built for `x86-64-v3`:
+
+- Before: one sphere per iteration, with scalar instructions, and array lengths
+  reloaded and compared inside the loop.
+- After: 8 spheres per iteration with AVX (`vsubps`, `vmulps` and `vaddps` on `ymm`
+  registers) and no bounds checks in the loop.
+
+On the same runner (Intel, 2 spp, 1 thread, one run each) that took the render from
+5191 to 1423 ms.
