@@ -10,8 +10,8 @@ permissions:
 env:
   BLOOD_VERSION: 0.0.23
   # 2.2.10 crashes at random here: main frees rows allocated by threads that have
-  # already exited, and its allocator then writes to their dead heap. Fixed in 2.4.2.
-  NIM_VERSION: 2.4.2
+  # already exited, and its allocator then writes to their dead heap. Fixed in 2.2.12.
+  NIM_VERSION: 2.2.16
   GOOSE_VERSION: 2026.6
 
 defaults:
