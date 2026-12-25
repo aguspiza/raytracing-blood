@@ -10,6 +10,7 @@ permissions:
 env:
   BLOOD_VERSION: 0.0.23
   NIM_VERSION: 2.2.10
+  GOOSE_VERSION: 2026.6
 
 defaults:
   run:
@@ -39,11 +40,28 @@ jobs:
           ref: optimized
           path: bench/nim
 
-      - name: Install Nim
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/nim.zip" "https://nim-lang.org/download/nim-${NIM_VERSION}_x64.zip"
-          /c/Windows/System32/tar.exe -xf "$RUNNER_TEMP/nim.zip" -C "$RUNNER_TEMP"
-          cygpath -w "$RUNNER_TEMP/nim-$NIM_VERSION/bin" >> "$GITHUB_PATH"
+      - name: Checkout raytracing-goose
+        uses: actions/checkout@v4
+        with:
+          repository: aguspiza/raytracing-goose
+          path: bench/goose
 
-      - name: Benchmark against Nim
-        run: ./bench.sh bench/nim | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Checkout raytracing-rust
+        uses: actions/checkout@v4
+        with:
+          repository: aguspiza/raytracing-rust
+          path: bench/rust
+
+      - name: Install Nim and Goose
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nim.zip "https://nim-lang.org/download/nim-${NIM_VERSION}_x64.zip"
+          curl -fsSLo goose.zip "https://github.com/aardappel/goose/releases/download/v$GOOSE_VERSION/goose-v$GOOSE_VERSION-windows-x64.zip"
+          mkdir goose
+          /c/Windows/System32/tar.exe -xf nim.zip
+          /c/Windows/System32/tar.exe -xf goose.zip -C goose
+          cygpath -w "$PWD/nim-$NIM_VERSION/bin" >> "$GITHUB_PATH"
+          cygpath -w "$(dirname "$(find "$PWD/goose" -name goose.exe)")" >> "$GITHUB_PATH"
+
+      - name: Benchmark against Nim, Goose and Rust
+        run: ./bench.sh bench/nim bench/goose bench/rust | tee -a "$GITHUB_STEP_SUMMARY"
