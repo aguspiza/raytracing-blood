@@ -198,7 +198,7 @@ pub fn build_scene() -> Scene {
 // ----
 
 pub fn new_scratch(n: u64) -> Scratch {
-    Scratch { qb: [0.0f32 for _ in 0..n], disc: [0.0f32 for _ in 0..n] }
+    Scratch { qb: Vec.filled(n, 0.0), disc: Vec.filled(n, 0.0) }
 }
 
 // The first pass: qb and disc for every sphere, without branches of its own.
@@ -344,10 +344,10 @@ pub fn render_row(sc: Scene, cam: Cam, y: u64, ns: u64, mut px: [u8]) {
 pub fn render(ns: u64) -> Vec<u8> needs { std.tasks.Tasks } {
     let sc = build_scene()
     let cam = new_cam(vec(-1.0, 1.0, 18.0), vec(0.0, 1.0, -1.0))
-    let img: Vec<u8> = [0u8 for _ in 0..W * H * 3]
-    std.tasks.par_for_chunks_mut(mut img.view_of_mut(), W * 3, |y: u64, mut row: [u8]| -> () {
+    let img: Vec<u8> = Vec.filled(W * H * 3, 0)
+    std.tasks.par_for_chunks_mut(mut img.view_of_mut(), W * 3) { y, row =>
         render_row(sc, cam, y, ns, mut row)
-    })
+    }
     img
 }
 

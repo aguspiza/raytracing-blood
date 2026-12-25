@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Unit tests, then checks that ray.tga is byte-identical to the image
+# Lint and unit tests, then checks that ray.tga is byte-identical to the image
 # raytracing-nim (branch optimized) and the other ports write, at 1 and 4
 # samples per pixel, on 1 thread and on all.
 set -euo pipefail
 cd "$(dirname "$0")"
 blood check
+blood lint
 blood test
 BLOOD_CPU=native blood build ray.main -o ray.exe
 
