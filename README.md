@@ -67,3 +67,22 @@ equal. Both versions disassembled, built for `x86-64-v3`:
 
 On the same runner (Intel, 2 spp, 1 thread, one run each) that took the render from
 5191 to 1423 ms.
+
+## Build time, binary size and memory
+
+Same setup as above, on an Intel runner (family 6 model 207, 4 threads), from
+`bench.sh`. The best of each row is in bold.
+
+| | Nim | Goose | Rust | Blood |
+| --- | --- | --- | --- | --- |
+| Clean release build | 4003 ms | **1633 ms** | 2816 ms | 5786 ms |
+| Binary | 265 KiB | **107 KiB** | 167 KiB | 464 KiB |
+| Binary, stripped | 155 KiB | **45 KiB** | 167 KiB | 464 KiB |
+| Peak memory, 4 spp, 1 thread | 13.1 MiB | 8.8 MiB | **8.4 MiB** | 8.6 MiB |
+| Peak memory, 16 spp, 4 threads | 13.3 MiB | 8.9 MiB | **8.4 MiB** | 8.8 MiB |
+
+- Build time is the median of 5 interleaved builds, each with empty caches. Blood and
+  Rust use the compiled standard library that ships with them. Goose and Nim include
+  the gcc step. Rust builds with fat LTO and one codegen unit.
+- Binary size leaves out any DLLs the program loads.
+- Peak memory is the peak working set of the render, median of 5 runs.
